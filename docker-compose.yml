@@ -1,0 +1,15 @@
+services:
+  gateway:
+    build: .
+    image: sharded-attention-gateway:latest
+    ports:
+      - "${PORT:-8300}:8300"
+    environment:
+      PORT: "8300"
+      SAG_STATE_FILE: "${SAG_STATE_FILE:-/data/state.json}"
+    volumes:
+      - gateway-data:/data
+    restart: unless-stopped
+
+volumes:
+  gateway-data:
