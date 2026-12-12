@@ -6,7 +6,7 @@
   "main": "lib/main.js",
   "scripts": {
     "start": "node lib/main.js",
-    "test": "node --expose-gc test/all.js && node test/http.js"
+    "test": "node --expose-gc test/all.js && node test/http.js && node test/concurrency.js"
   },
   "engines": { "node": ">=18" },
   "license": "MIT"

@@ -6,9 +6,20 @@ const { Accumulator } = require('../lib/attention');
 
 let passed = 0;
 const failures = [];
+const pending = [];
 function test(name, fn) {
   try {
-    fn();
+    const out = fn();
+    if (out && typeof out.then === 'function') {
+      pending.push(out.then(() => {
+        passed += 1;
+        console.log('ok   ' + name);
+      }, (e) => {
+        failures.push({ name, e });
+        console.log('FAIL ' + name + '\n     ' + (e && e.stack ? e.stack.split('\n').slice(0, 5).join('\n     ') : e));
+      }));
+      return;
+    }
     passed += 1;
     console.log('ok   ' + name);
   } catch (e) {
@@ -41,6 +52,15 @@ function errorCode(fn) {
   return null;
 }
 
+async function errorCodeAsync(fn) {
+  try {
+    await fn();
+  } catch (e) {
+    return e.code;
+  }
+  return null;
+}
+
 // The 4-D example from the specification.
 //   position 0: mask 1, key 1000, value 1
 //   position 1: mask 0, key 1e9, value 9   (poison)
@@ -67,14 +87,14 @@ function specExpected() {
   return { logZ, out0 };
 }
 
-test('spec example: 2 steps, log-partition 1002.126928, first dim 2.761594', () => {
+test('spec example: 2 steps, log-partition 1002.126928, first dim 2.761594', async () => {
   const gw = newGw();
   setupSpecExample(gw);
   gw.addShard('s', { shard: 1, keys: [1002, 0, 0, 0], vals: [3, 0, 0, 0], mask: [1] });
   gw.addShard('s', { shard: 2, keys: [1900, 0, 0, 0], vals: [-5, 0, 0, 0], mask: [1] });
 
   gw.removeShard('s', '2');
-  const r = gw.evaluate('s', { query: 'q' });
+  const r = await gw.evaluate('s', { query: 'q' });
   assert.strictEqual(r.steps, 2);
   const exp = specExpected();
   near(r.logPartition, 1002.126928, 1e-5, 'logPartition');
@@ -84,11 +104,11 @@ test('spec example: 2 steps, log-partition 1002.126928, first dim 2.761594', () 
   near(r.output[1], 0, 1e-12, 'output[1]');
 });
 
-test('poisoned 1e9 value behind mask 0 is ignored', () => {
+test('poisoned 1e9 value behind mask 0 is ignored', async () => {
   const gw = newGw();
   setupSpecExample(gw);
   gw.addShard('s', { shard: 1, keys: [1002, 0, 0, 0], vals: [3, 0, 0, 0], mask: [1] });
-  const r = gw.evaluate('s', { query: 'q' });
+  const r = await gw.evaluate('s', { query: 'q' });
   assert.strictEqual(r.steps, 2);
   // A naive implementation that multiplied the 1e9 value by a weight would
   // return Inf here.
@@ -170,7 +190,7 @@ function buildSession(gw, q, steps, dim, prefixCount, shardSizes) {
   assert.strictEqual(offset, steps.length, 'all steps assigned');
 }
 
-test('split / merge / order invariance (randomized)', () => {
+test('split / merge / order invariance (randomized)', async () => {
   const dim = 4;
   const rand = random(0x1234abcd);
   for (let trial = 0; trial < 40; trial++) {
@@ -188,14 +208,14 @@ test('split / merge / order invariance (randomized)', () => {
 
     const gw = newGw();
     buildSession(gw, q, steps, dim, prefixCount, sizes);
-    const r = gw.evaluate('S', { query: 'Q' });
+    const r = await gw.evaluate('S', { query: 'Q' });
     assert.strictEqual(r.steps, ref.steps, 'trial ' + trial + ' steps');
     near(r.logPartition, ref.logPartition, 1e-9, 'trial ' + trial + ' logPartition');
     vecNear(r.output, ref.output, 1e-9, 'trial ' + trial + ' output');
   }
 });
 
-test('shard insertion order does not matter', () => {
+test('shard insertion order does not matter', async () => {
   const dim = 4;
   const rand = random(99);
   const { q, steps } = makeSteps(rand, dim, 9);
@@ -218,7 +238,7 @@ test('shard insertion order does not matter', () => {
       for (const st of part) { k.push(...st.key); v.push(...st.value); }
       gw.addShard('S', { shard: order[i] + 1, keys: k, vals: v, mask: part.map(() => 1) });
     }
-    const r = gw.evaluate('S', { query: 'Q' });
+    const r = await gw.evaluate('S', { query: 'Q' });
     near(r.logPartition, ref.logPartition, 1e-9, 'order ' + order);
     vecNear(r.output, ref.output, 1e-9, 'order ' + order);
     if (first === null) first = r;
@@ -229,41 +249,41 @@ test('shard insertion order does not matter', () => {
 // Shard add / remove semantics
 // ---------------------------------------------------------------------------
 
-test('all-zero shard changes nothing; removal restores exactly', () => {
+test('all-zero shard changes nothing; removal restores exactly', async () => {
   const gw = newGw();
   gw.publishPrefix({ prefix: 'p', keys: [1, 0, 0, 0, 0, 0, 0, 0], vals: [2, 0, 0, 0, 0, 0, 0, 0], mask: [1, 0] });
   gw.openSession({ session: 's', prefix: 'p' });
   gw.addQuery('s', { query: 'q', q: [1, 0, 0, 0] });
-  const base = gw.evaluate('s', { query: 'q' });
+  const base = await gw.evaluate('s', { query: 'q' });
 
   gw.addShard('s', { shard: 5, keys: new Array(8).fill(1e9), vals: new Array(8).fill(1e9), mask: [0, 0] });
-  const withZero = gw.evaluate('s', { query: 'q' });
+  const withZero = await gw.evaluate('s', { query: 'q' });
   assert.strictEqual(withZero.steps, base.steps);
   near(withZero.logPartition, base.logPartition, 1e-12);
   vecNear(withZero.output, base.output, 1e-12);
 
   gw.removeShard('s', '5');
-  const after = gw.evaluate('s', { query: 'q' });
+  const after = await gw.evaluate('s', { query: 'q' });
   near(after.logPartition, base.logPartition, 1e-12);
   vecNear(after.output, base.output, 1e-12);
 });
 
-test('duplicate shard ids and unknown removals are rejected without changing state', () => {
+test('duplicate shard ids and unknown removals are rejected without changing state', async () => {
   const gw = newGw();
   setupSpecExample(gw);
   gw.addShard('s', { shard: 7, keys: [1, 0, 0, 0], vals: [3, 0, 0, 0], mask: [1] });
-  const before = gw.evaluate('s', { query: 'q' });
+  const before = await gw.evaluate('s', { query: 'q' });
 
   assert.strictEqual(errorCode(() => gw.addShard('s', { shard: 7, keys: [9, 9, 9, 9], vals: [9, 9, 9, 9], mask: [1] })), 'duplicate_shard');
-  assert.deepStrictEqual(gw.evaluate('s', { query: 'q' }), before);
+  assert.deepStrictEqual(await gw.evaluate('s', { query: 'q' }), before);
 
   assert.strictEqual(errorCode(() => gw.removeShard('s', '404')), 'unknown_shard');
-  assert.deepStrictEqual(gw.evaluate('s', { query: 'q' }), before);
+  assert.deepStrictEqual(await gw.evaluate('s', { query: 'q' }), before);
 
   assert.strictEqual(errorCode(() => gw.addShard('s', { shard: 8, keys: [NaN, 0, 0, 0], vals: [1, 0, 0, 0], mask: [1] })), 'invalid_keys');
   assert.strictEqual(errorCode(() => gw.addShard('s', { shard: 8, keys: [1, 0, 0, 0], vals: [1, 0, 0, 0], mask: [2] })), 'invalid_mask');
   assert.strictEqual(errorCode(() => gw.addShard('s', { shard: 8, keys: [1, 0, 0, 0], vals: [1, 0, 0, 0], mask: [1, 1] })), 'dim_mismatch');
-  assert.deepStrictEqual(gw.evaluate('s', { query: 'q' }), before);
+  assert.deepStrictEqual(await gw.evaluate('s', { query: 'q' }), before);
 });
 
 test('empty and all-zero prefixes are rejected', () => {
@@ -276,29 +296,29 @@ test('empty and all-zero prefixes are rejected', () => {
 // Versioning / sessions
 // ---------------------------------------------------------------------------
 
-test('new version does not disturb an open session', () => {
+test('new version does not disturb an open session', async () => {
   const gw = newGw();
   setupSpecExample(gw);
   gw.addShard('s', { shard: 1, keys: [1002, 0, 0, 0], vals: [3, 0, 0, 0], mask: [1] });
-  const before = gw.evaluate('s', { query: 'q' });
+  const before = await gw.evaluate('s', { query: 'q' });
   const v1 = gw.getPrefix('p').latest;
 
   // Publish a very different new version.
   gw.publishPrefix({ prefix: 'p', keys: [10, 0, 0, 0], vals: [7, 0, 0, 0], mask: [1] });
-  const afterPublish = gw.evaluate('s', { query: 'q' });
+  const afterPublish = await gw.evaluate('s', { query: 'q' });
   near(afterPublish.logPartition, before.logPartition, 1e-12);
   vecNear(afterPublish.output, before.output, 1e-12);
   assert.strictEqual(gw.getPrefix('p').liveVersions, 2);
 
   // Retire the locked version: in-flight session is unaffected.
   gw.retireVersion('p', v1);
-  const afterRetire = gw.evaluate('s', { query: 'q' });
+  const afterRetire = await gw.evaluate('s', { query: 'q' });
   near(afterRetire.logPartition, before.logPartition, 1e-12);
   vecNear(afterRetire.output, before.output, 1e-12);
 
   // A new query may still be registered while the session is open.
   gw.addQuery('s', { query: 'q2', q: [1, 0, 0, 0] });
-  assert.strictEqual(gw.evaluate('s', { query: 'q2' }).steps, 2);
+  assert.strictEqual((await gw.evaluate('s', { query: 'q2' })).steps, 2);
 
   // New sessions may not bind the retired version, but default to latest live.
   assert.strictEqual(errorCode(() => gw.openSession({ session: 'n', prefix: 'p', version: v1 })), 'version_retired');
@@ -326,14 +346,14 @@ test('retired version is released when the last reference closes', () => {
   assert.strictEqual(gw.retireVersion('p', v1).released, true);
 });
 
-test('duplicate query / session rejected; dim labels are exact', () => {
+test('duplicate query / session rejected; dim labels are exact', async () => {
   const gw = newGw();
   setupSpecExample(gw);
   assert.strictEqual(errorCode(() => gw.addQuery('s', { query: 'q', q: [1, 0, 0, 0] })), 'query_exists');
   assert.strictEqual(errorCode(() => gw.openSession({ session: 's', prefix: 'p' })), 'session_exists');
   assert.strictEqual(errorCode(() => gw.addQuery('s', { query: 'bad', q: [1, 2] })), 'dim_mismatch');
   assert.strictEqual(errorCode(() => gw.addQuery('s', { query: 'bad', q: [Infinity, 0, 0, 0] })), 'invalid_q');
-  assert.strictEqual(errorCode(() => gw.evaluate('s', { query: 'nope' })), 'unknown_query');
+  assert.strictEqual(await errorCodeAsync(() => gw.evaluate('s', { query: 'nope' })), 'unknown_query');
   assert.strictEqual(errorCode(() => gw.openSession({ session: 'x', prefix: 'nope' })), 'unknown_prefix');
 });
 
@@ -366,7 +386,7 @@ test('shard removal time does not grow with shard length', () => {
 // Persistence
 // ---------------------------------------------------------------------------
 
-test('state round-trips through the state file', () => {
+test('state round-trips through the state file', async () => {
   const os = require('node:os');
   const fs = require('node:fs');
   const path = require('node:path');
@@ -376,11 +396,11 @@ test('state round-trips through the state file', () => {
   const gw = new Gateway({ stateFile: file });
   setupSpecExample(gw);
   gw.addShard('s', { shard: 1, keys: [1002, 0, 0, 0], vals: [3, 0, 0, 0], mask: [1] });
-  const before = gw.evaluate('s', { query: 'q' });
+  const before = await gw.evaluate('s', { query: 'q' });
   gw.flushSync();
 
   const gw2 = new Gateway({ stateFile: file });
-  const after = gw2.evaluate('s', { query: 'q' });
+  const after = await gw2.evaluate('s', { query: 'q' });
   near(after.logPartition, before.logPartition, 1e-12);
   vecNear(after.output, before.output, 1e-12);
   assert.strictEqual(after.steps, before.steps);
@@ -391,7 +411,7 @@ test('state round-trips through the state file', () => {
 // Memory + throughput
 // ---------------------------------------------------------------------------
 
-test('64-D, 16 queries, 256 shards x 256 steps: bounded memory, correct steps', () => {
+test('64-D, 16 queries, 256 shards x 256 steps: bounded memory, correct steps', async () => {
   const dim = 64;
   const nQueries = 16;
   const nShards = 256;
@@ -430,12 +450,14 @@ test('64-D, 16 queries, 256 shards x 256 steps: bounded memory, correct steps', 
   assert.ok(deltaMiB < 256, 'memory grew by ' + deltaMiB + ' MiB');
 
   const t0 = Date.now();
-  const r = gw.evaluate('S', {});
+  const r = await gw.evaluate('S', {});
   const dt = Date.now() - t0;
   assert.strictEqual(r.results.length, nQueries);
   for (const res of r.results) assert.strictEqual(res.steps, plen + nShards * shardLen);
   console.log('     evaluated 16 queries x ' + (plen + nShards * shardLen) + ' steps in ' + dt + ' ms');
 });
 
-console.log('\n' + passed + ' passed, ' + failures.length + ' failed');
-if (failures.length) process.exit(1);
+Promise.all(pending).then(() => {
+  console.log('\n' + passed + ' passed, ' + failures.length + ' failed');
+  if (failures.length) process.exit(1);
+});

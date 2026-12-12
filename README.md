@@ -73,6 +73,17 @@ are split or merged across shards, and of the order in which shards were
 inserted.  Removal is a single map delete, so its cost does not grow with shard
 length.
 
+Concurrent evaluations on the same session are cooperative: they run in
+slices, yield to the event loop, and requests that were collected against the
+same shard snapshot share one pass per distinct query.  Overlapping batches
+therefore cost roughly one batch instead of one batch per request.  Each batch
+computes against the shard set present when its request was read, so a shard
+removal or a same-number rewrite issued during a large evaluation takes effect
+immediately for later batches and never changes a running one.  `results`
+always keeps each request's own order and duplicates; every entry is
+numerically identical to evaluating that query alone.  A client that
+disconnects only drops its own answer.
+
 ### Validation
 
 Malformed input is rejected with a 4xx status and a stable `error` code, and
